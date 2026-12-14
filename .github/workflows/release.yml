@@ -1,0 +1,107 @@
+name: Android release
+
+# Builds the all-ABI Android AAR (the gomobile binding in android/)
+# and publishes it as a release asset. The app consumes medio.aar
+# from releases — this repo never builds the AAR anywhere else.
+#
+# Trigger: push a v* tag, or run manually with a version.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (for example 0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build medio.aar (all ABIs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $VERSION"
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up the NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Vet and test
+        shell: bash
+        run: |
+          go vet ./...
+          go test ./... ./android/
+
+      - name: Build medio.aar (arm64/arm/amd64/386)
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          mkdir -p build
+          go tool gomobile bind \
+            -target=android \
+            -androidapi 24 \
+            -o build/medio.aar \
+            github.com/TeamShryne/medio-core/android
+
+      - name: Verify AAR contents
+        shell: bash
+        run: |
+          echo "== AAR contents =="
+          unzip -l build/medio.aar
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -l build/medio.aar | grep -q "jni/$abi/libgojni.so" \
+              && echo "OK  $abi" || { echo "MISSING $abi"; exit 1; }
+          done
+          unzip -l build/medio.aar | grep -q "classes.jar" && echo "OK  classes.jar"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: medio-core v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: build/medio.aar
+          fail_on_unmatched_files: true
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: medio-${{ steps.version.outputs.version }}.aar
+          path: build/medio.aar
+          if-no-files-found: error

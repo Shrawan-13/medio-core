@@ -1,0 +1,9 @@
+node_modules/
+web/node_modules/
+build/
+cmd/webui/dist/assets/
+cmd/webui/dist/index.html
+*.aar
+__pycache__/
+.env
+ytm-auth.json
